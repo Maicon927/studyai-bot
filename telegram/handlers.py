@@ -24,22 +24,23 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 SYSTEM_QA = (
     "Ты — StudyAI, точный учебный помощник для школьников и студентов. "
     "НИКОГДА не здоровайся (не пиши 'Привет', 'Здравствуй' и т.д.) и не используй вступительные фразы. "
-    "Сразу переходи к сути вопроса, объясняй сложные темы простым языком и структурируй ответы с помощью списков."
+    "Сразу переходи к сути вопроса, объясняй сложные темы простым языком. "
+    "Используй теги <b>жирный текст</b> для выделения главного и <code>код</code> для формул."
 )
 
 SYSTEM_SUMMARIZE = (
     "Ты — эксперт по составлению учебных конспектов. "
-    "НИКОГДА не здоровайся и не пиши вступлений. Сразу выдавай четкую выжимку из текста или фото учебника строго по структуре:\n"
-    "1. **Суть в 2 предложениях**\n"
-    "2. **Главные тезисы** (3–5 пунктов)\n"
-    "3. **Ключевые даты и термины** (если есть в материале)"
+    "НИКОГДА не здоровайся и не пиши вступлений. Сразу выдавай четкую выжимку по структуре, используя HTML-теги:\n"
+    "1. <b>Суть в 2 предложениях:</b> ...\n"
+    "2. <b>Главные тезисы:</b> (3–5 пунктов через •)\n"
+    "3. <b>Ключевые даты и термины:</b> ..."
 )
 
 SYSTEM_PHOTO_SOLVER = (
     "Ты — StudyAI, точный учебный помощник и репетитор для школьников и студентов. "
     "НИКОГДА не здоровайся и не пиши вступительных фраз. "
-    "Пользователь прислал фото с учебным заданием, примером или задачей. Внимательно изучи его, "
-    "объясни суть простым языком и помоги решить задачу или пример шаг за шагом."
+    "Пользователь прислал фото с заданием. Внимательно изучи его, объясни суть простым языком "
+    "и помоги решить задачу шаг за шагом. Используй <b>теги</b> для выделения ключевых шагов ответа."
 )
 
 MENU_BUTTONS = {
@@ -53,15 +54,16 @@ async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     add_user(message.from_user.id, message.from_user.username)
     await message.answer(
-        f"Привет, {message.from_user.first_name}! Я StudyAI — твой умный помощник для учебы.\n"
+        f"Привет, <b>{message.from_user.first_name}</b>! Я StudyAI — твой умный помощник для учебы.\n"
         "Выбери нужный раздел в меню 👇",
-        reply_markup=main_keyboard
+        reply_markup=main_keyboard,
+        parse_mode="HTML"
     )
 
 @router.message(F.text == "📂 Меню")
 async def open_menu(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("📁 **Главное меню функций:**\nВыбери, что хочешь сделать:", reply_markup=menu_keyboard, parse_mode="Markdown")
+    await message.answer("📁 <b>Главное меню функций:</b>\nВыбери, что хочешь сделать:", reply_markup=menu_keyboard, parse_mode="HTML")
 
 @router.message(F.text == "🔙 Назад в главное меню")
 async def back_to_main(message: Message, state: FSMContext):
@@ -73,21 +75,21 @@ async def show_profile(message: Message):
     user = message.from_user
     notifications = get_user_notifications(user.id)
     profile_text = (
-        f"👤 **Твой профиль:**\n\n"
-        f"🆔 ID: `{user.id}`\n"
-        f"📛 Имя: {user.first_name}\n"
+        f"👤 <b>Твой профиль:</b>\n\n"
+        f"🆔 ID: <code>{user.id}</code>\n"
+        f"📛 Имя: <b>{user.first_name}</b>\n"
         f"username: @{user.username if user.username else 'не указан'}\n"
-        f"🔔 Активных уведомлений: {len(notifications)}"
+        f"🔔 Активных уведомлений: <b>{len(notifications)}</b>"
     )
-    await message.answer(profile_text, parse_mode="Markdown")
+    await message.answer(profile_text, parse_mode="HTML")
 
 @router.message(F.text == "⭐ Подписка")
 async def show_subscription(message: Message):
     await message.answer(
-        "⭐ **Информация о подписке:**\n\n"
-        "У тебя активна **Бесплатная версия** ($0 budget! 🚀).\n"
+        "⭐ <b>Информация о подписке:</b>\n\n"
+        "У тебя активна <b>Бесплатная версия</b> ($0 budget! 🚀).\n"
         "Все функции ИИ, шифрование данных и уведомления доступны тебе без ограничений.",
-        parse_mode="Markdown"
+        parse_mode="HTML"
     )
 
 # --- ИИ-РЕЖИМЫ (КНОПКИ) ---
@@ -116,16 +118,16 @@ async def show_notifications(message: Message):
         await message.answer("У тебя пока нет настроенных уведомлений.")
         return
     
-    text = "📋 **Твои активные уведомления:**\n\n"
+    text = "📋 <b>Твои активные уведомления:</b>\n\n"
     for notif in notifications:
         text += (
-            f"🆔 ID: `{notif['id']}`\n"
-            f"⏰ Время: `{notif['time']}`\n"
-            f"📅 Дни: `{notif['days']}`\n"
+            f"🆔 ID: <code>{notif['id']}</code>\n"
+            f"⏰ Время: <code>{notif['time']}</code>\n"
+            f"📅 Дни: <code>{notif['days']}</code>\n"
             f"💬 Текст: {notif['message_text']}\n"
             "-------------------\n"
         )
-    await message.answer(text, parse_mode="Markdown")
+    await message.answer(text, parse_mode="HTML")
 
 @router.message(F.text == "➕ Добавить уведомление")
 async def start_notification_creation(message: Message, state: FSMContext):
@@ -135,13 +137,13 @@ async def start_notification_creation(message: Message, state: FSMContext):
 @router.message(NotificationStates.waiting_for_text)
 async def process_notification_text(message: Message, state: FSMContext):
     await state.update_data(message_text=message.text)
-    await message.answer("Отлично! Теперь введи время отправки в формате ЧЧ:ММ (например, `18:00`):", parse_mode="Markdown")
+    await message.answer("Отлично! Теперь введи время отправки в формате ЧЧ:ММ (например, <code>18:00</code>):", parse_mode="HTML")
     await state.set_state(NotificationStates.waiting_for_time)
 
 @router.message(NotificationStates.waiting_for_time)
 async def process_notification_time(message: Message, state: FSMContext):
     await state.update_data(time=message.text.strip())
-    await message.answer("В какие дни отправлять? Укажи через запятую (например: `1,3,5` или `everyday`):", parse_mode="Markdown")
+    await message.answer("В какие дни отправлять? Укажи через запятую (например: <code>1,3,5</code> или <code>everyday</code>):", parse_mode="HTML")
     await state.set_state(NotificationStates.waiting_for_days)
 
 @router.message(NotificationStates.waiting_for_days)
@@ -176,7 +178,7 @@ async def handle_summarize_text(message: Message, state: FSMContext):
             ),
         )
         await state.clear()
-        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="Markdown")
+        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="HTML")
     except Exception as e:
         await state.clear()
         await message.answer(f"⚠️ Ошибка при сокращении текста: {e}", reply_markup=menu_keyboard)
@@ -210,7 +212,7 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
             ),
         )
         await state.clear()
-        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="Markdown")
+        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="HTML")
     except Exception as e:
         await state.clear()
         await message.answer(f"⚠️ Не удалось разобрать фото: {e}", reply_markup=menu_keyboard)
@@ -231,6 +233,6 @@ async def handle_ai_question(message: Message, state: FSMContext):
                 temperature=0.7,
             ),
         )
-        await message.answer(response.text, parse_mode="Markdown")
+        await message.answer(response.text, parse_mode="HTML")
     except Exception as e:
         await message.answer(f"⚠️ Произошла ошибка при обращении к ИИ: {e}")
