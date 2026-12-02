@@ -17,12 +17,17 @@ def encrypt(text: str) -> str:
 def decrypt(token: str) -> str:
     return cipher.decrypt(token.encode()).decode()
 
-# База данных будет сохраняться на диске E в папке Main
-DB_DIR = Path("E:/Main")
+# Умный выбор пути: на Render (или если диска E нет) сохраняем в корень проекта
+BASE_DIR = Path(__file__).resolve().parent.parent
+if os.path.exists("E:/Main"):
+    DB_DIR = Path("E:/Main")
+else:
+    DB_DIR = BASE_DIR
+
 DB_PATH = str(DB_DIR / "studyai.db")
 
 def init_db():
-    # Создаем папку на диске E, если её ещё нет
+    # Создаем папку, если её ещё нет
     Path(DB_DIR).mkdir(parents=True, exist_ok=True)
     
     print(f"📂 База данных будет здесь: {DB_PATH}")
@@ -98,3 +103,6 @@ def get_user_notifications(user_id: int):
         })
     
     return notifications
+
+# Создаем таблицы при первом импорте модуля
+init_db()
