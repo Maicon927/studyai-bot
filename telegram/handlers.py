@@ -1,44 +1,67 @@
+import io
+import os
 from aiogram import Router, F
 from aiogram.types import Message
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
+from aiogram.enums import ChatAction
 
-# Импортируем обе клавиатуры и состояния
+from google import genai
+from google.genai import types
+
 from telegram.keyboards import main_keyboard, menu_keyboard
-from telegram.states import NotificationStates
-
-# Импортируем функции базы данных
+from telegram.states import NotificationStates, AIStates
 from database.db import add_user, add_notification, get_user_notifications
 
 router = Router()
 
+# Инициализируем клиент Gemini с ключом AI_API_KEY
+client = genai.Client(api_key=os.getenv("AI_API_KEY"))
+
+SYSTEM_QA = (
+    "Ты — StudyAI, дружелюбный и точный учебный помощник для школьников и студентов. "
+    "Объясняй сложные темы простым языком, структурируй ответы с помощью списков, "
+    "не лей воду и помогай разобраться в сути предмета."
+)
+
+SYSTEM_SUMMARIZE = (
+    "Ты — эксперт по составлению учебных конспектов. Сделай четкую выжимку из текста или фото учебника строго по структуре:\n"
+    "1. **Суть в 2 предложениях**\n"
+    "2. **Главные тезисы** (3–5 пунктов)\n"
+    "3. **Ключевые даты и термины** (если есть в материале)\n"
+    "Пиши кратко, без лишних вступлений."
+)
+
+MENU_BUTTONS = {
+    "📂 Меню", "🔙 Назад в главное меню", "👤 Профиль",
+    "⭐ Подписка", "🤖 Задать вопрос", "📝 Сократить текст",
+    "🔕 Мои уведомления", "➕ Добавить уведомление"
+}
+
 @router.message(Command("start"))
-async def cmd_start(message: Message):
-    # Регистрируем пользователя в базе при старте
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
     add_user(message.from_user.id, message.from_user.username)
-    
     await message.answer(
         f"Привет, {message.from_user.first_name}! Я StudyAI — твой умный помощник для учебы.\n"
-        "Выбери нужный раздел на клавиатуре снизу 👇",
+        "Можешь задать любой вопрос текстом, сократить лекцию или просто скинуть фото параграфа 👇",
         reply_markup=main_keyboard
     )
 
-# Кнопка: Открыть Меню со всеми функциями
 @router.message(F.text == "📂 Меню")
-async def open_menu(message: Message):
-    await message.answer("📁 **Главное меню функций:**\nВыбери, что хочешь сделать:", reply_markup=menu_keyboard)
+async def open_menu(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("📁 **Главное меню функций:**\nВыбери, что хочешь сделать:", reply_markup=menu_keyboard, parse_mode="Markdown")
 
-# Кнопка: Назад в главное меню
 @router.message(F.text == "🔙 Назад в главное меню")
-async def back_to_main(message: Message):
+async def back_to_main(message: Message, state: FSMContext):
+    await state.clear()
     await message.answer("Ты вернулся в главное меню.", reply_markup=main_keyboard)
 
-# Кнопка: Профиль
 @router.message(F.text == "👤 Профиль")
 async def show_profile(message: Message):
     user = message.from_user
     notifications = get_user_notifications(user.id)
-    
     profile_text = (
         f"👤 **Твой профиль:**\n\n"
         f"🆔 ID: `{user.id}`\n"
@@ -48,32 +71,32 @@ async def show_profile(message: Message):
     )
     await message.answer(profile_text, parse_mode="Markdown")
 
-# Кнопка: Подписка
 @router.message(F.text == "⭐ Подписка")
 async def show_subscription(message: Message):
     await message.answer(
         "⭐ **Информация о подписке:**\n\n"
         "У тебя активна **Бесплатная версия** ($0 budget! 🚀).\n"
-        "Все функции ИИ, шифрование данных и уведомления доступны тебе без ограничений."
+        "Все функции ИИ, шифрование данных и уведомления доступны тебе без ограничений.",
+        parse_mode="Markdown"
     )
 
-# Заглушка для будущих функций (Задать вопрос / Сократить текст)
+# --- КНОПКИ ИИ-РЕЖИМОВ ---
+
 @router.message(F.text == "🤖 Задать вопрос")
-async def ai_question(message: Message):
-    await message.answer("🤖 Функция вопросов к ИИ в разработке! Скоро здесь можно будет задавать любые вопросы по учебе.")
+async def ai_question_prompt(message: Message, state: FSMContext):
+    await state.set_state(AIStates.waiting_for_question)
+    await message.answer("🤖 Напиши свой вопрос по учебе, и я подробно на него отвечу!")
 
 @router.message(F.text == "📝 Сократить текст")
-async def ai_summarize(message: Message):
-    await message.answer("📝 Функция сокращения текста в разработке! Скоро бот сможет делать краткие выжимки из лекций.")
+async def ai_summarize_prompt(message: Message, state: FSMContext):
+    await state.set_state(AIStates.waiting_for_summarize)
+    await message.answer("📝 Отправь длинный текст лекции или параграфа, и я сделаю из него краткую шпаргалку с тезисами и датами.")
 
 # --- БЛОК УВЕДОМЛЕНИЙ ---
 
-# Кнопка: Мои уведомления
 @router.message(F.text == "🔕 Мои уведомления")
 async def show_notifications(message: Message):
-    user_id = message.from_user.id
-    notifications = get_user_notifications(user_id)
-    
+    notifications = get_user_notifications(message.from_user.id)
     if not notifications:
         await message.answer("У тебя пока нет настроенных уведомлений.")
         return
@@ -87,47 +110,105 @@ async def show_notifications(message: Message):
             f"💬 Текст: {notif['message_text']}\n"
             "-------------------\n"
         )
-    
     await message.answer(text, parse_mode="Markdown")
 
-# Кнопка: Добавить уведомление (Старт FSM)
 @router.message(F.text == "➕ Добавить уведомление")
 async def start_notification_creation(message: Message, state: FSMContext):
     await message.answer("Введи текст для уведомления, которое хочешь получать:")
     await state.set_state(NotificationStates.waiting_for_text)
 
-# Шаг 1: Получаем текст и просим время
 @router.message(NotificationStates.waiting_for_text)
 async def process_notification_text(message: Message, state: FSMContext):
     await state.update_data(message_text=message.text)
-    await message.answer("Отлично! Теперь введи время отправки в формате ЧЧ:ММ (например, `18:00`):")
+    await message.answer("Отлично! Теперь введи время отправки в формате ЧЧ:ММ (например, `18:00`):", parse_mode="Markdown")
     await state.set_state(NotificationStates.waiting_for_time)
 
-# Шаг 2: Получаем время и просим дни (исправлена аннотация типа)
 @router.message(NotificationStates.waiting_for_time)
 async def process_notification_time(message: Message, state: FSMContext):
-    time_text = message.text.strip()
-    await state.update_data(time=time_text)
-    await message.answer("В какие дни отправлять? Укажи через запятую (например: `1,3,5` — Пн, Ср, Пт или `everyday` для ежедневных):")
+    await state.update_data(time=message.text.strip())
+    await message.answer("В какие дни отправлять? Укажи через запятую (например: `1,3,5` — Пн, Ср, Пт или `everyday` для ежедневных):", parse_mode="Markdown")
     await state.set_state(NotificationStates.waiting_for_days)
 
-# Шаг 3: Получаем дни и сохраняем в базу (с шифрованием!)
 @router.message(NotificationStates.waiting_for_days)
 async def process_notification_days(message: Message, state: FSMContext):
-    days_text = message.text.strip()
     user_data = await state.get_data()
-    
-    message_text = user_data.get("message_text")
-    time = user_data.get("time")
-    user_id = message.from_user.id
-    
-    # Сохраняем в базу (текст автоматически зашифруется внутри db.py)
-    add_notification(user_id=user_id, time=time, days=days_text, message_text=message_text)
-    
-    # Очищаем состояние
+    add_notification(
+        user_id=message.from_user.id,
+        time=user_data.get("time"),
+        days=message.text.strip(),
+        message_text=user_data.get("message_text")
+    )
     await state.clear()
-    
     await message.answer(
         "✅ Уведомление успешно создано и надежно зашифровано в базе данных!",
         reply_markup=menu_keyboard
     )
+
+# --- ОБРАБОТЧИКИ GEMINI (ТЕКСТ, СОКРАЩЕНИЕ И ФОТО) ---
+
+@router.message(AIStates.waiting_for_summarize, F.text)
+async def handle_summarize_text(message: Message, state: FSMContext):
+    if message.text in MENU_BUTTONS:
+        return
+    await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
+    try:
+        response = await client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=f"Сократи этот учебный материал:\n\n{message.text}",
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_SUMMARIZE,
+                temperature=0.4,
+            ),
+        )
+        await state.clear()
+        await message.answer(response.text)
+    except Exception as e:
+        await message.answer(f"⚠️ Ошибка при сокращении текста: {e}")
+
+@router.message(F.photo)
+async def handle_photo_study(message: Message, state: FSMContext):
+    await state.clear()
+    await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
+    try:
+        # Берем фото в максимальном разрешении и скачиваем в оперативную память
+        photo = message.photo[-1]
+        buffer = io.BytesIO()
+        await message.bot.download(photo, destination=buffer)
+        image_bytes = buffer.getvalue()
+
+        prompt = message.caption if message.caption else "Сделай краткий пересказ параграфа на фото, выдели главные тезисы и ключевые даты."
+
+        response = await client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[
+                types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+                prompt
+            ],
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_SUMMARIZE,
+                temperature=0.4,
+            ),
+        )
+        await message.answer(response.text)
+    except Exception as e:
+        await message.answer(f"⚠️ Не удалось разобрать фото: {e}")
+
+# Универсальный обработчик для обычных вопросов (работает и после кнопки "Задать вопрос", и просто при отправке текста)
+@router.message(F.text)
+async def handle_ai_question(message: Message, state: FSMContext):
+    if message.text in MENU_BUTTONS:
+        return
+    await state.clear()
+    await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
+    try:
+        response = await client.aio.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=message.text,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_QA,
+                temperature=0.7,
+            ),
+        )
+        await message.answer(response.text)
+    except Exception as e:
+        await message.answer(f"⚠️ Произошла ошибка при обращении к ИИ: {e}")
