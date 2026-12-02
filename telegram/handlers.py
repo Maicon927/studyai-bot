@@ -176,7 +176,7 @@ async def handle_summarize_text(message: Message, state: FSMContext):
             ),
         )
         await state.clear()
-        await message.answer(response.text, reply_markup=menu_keyboard)
+        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="Markdown")
     except Exception as e:
         await state.clear()
         await message.answer(f"⚠️ Ошибка при сокращении текста: {e}", reply_markup=menu_keyboard)
@@ -210,7 +210,7 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
             ),
         )
         await state.clear()
-        await message.answer(response.text, reply_markup=menu_keyboard)
+        await message.answer(response.text, reply_markup=menu_keyboard, parse_mode="Markdown")
     except Exception as e:
         await state.clear()
         await message.answer(f"⚠️ Не удалось разобрать фото: {e}", reply_markup=menu_keyboard)
@@ -231,6 +231,6 @@ async def handle_ai_question(message: Message, state: FSMContext):
                 temperature=0.7,
             ),
         )
-        await message.answer(response.text)
+        await message.answer(response.text, parse_mode="Markdown")
     except Exception as e:
         await message.answer(f"⚠️ Произошла ошибка при обращении к ИИ: {e}")
