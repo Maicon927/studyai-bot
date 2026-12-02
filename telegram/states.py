@@ -8,3 +8,4 @@ class NotificationStates(StatesGroup):
 class AIStates(StatesGroup):
     waiting_for_question = State()
     waiting_for_summarize = State()
+    waiting_for_photo = State()  # <-- Новое состояние для фото

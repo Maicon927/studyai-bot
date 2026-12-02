@@ -15,7 +15,7 @@ from database.db import add_user, add_notification, get_user_notifications
 
 router = Router()
 
-# Инициализируем клиент Gemini с ключом AI_API_KEY
+# Инициализируем клиент Gemini с твоим ключом AI_API_KEY
 client = genai.Client(api_key=os.getenv("AI_API_KEY"))
 
 SYSTEM_QA = (
@@ -35,7 +35,7 @@ SYSTEM_SUMMARIZE = (
 MENU_BUTTONS = {
     "📂 Меню", "🔙 Назад в главное меню", "👤 Профиль",
     "⭐ Подписка", "🤖 Задать вопрос", "📝 Сократить текст",
-    "🔕 Мои уведомления", "➕ Добавить уведомление"
+    "📷 Разобрать фото", "🔕 Мои уведомления", "➕ Добавить уведомление"
 }
 
 @router.message(Command("start"))
@@ -44,7 +44,7 @@ async def cmd_start(message: Message, state: FSMContext):
     add_user(message.from_user.id, message.from_user.username)
     await message.answer(
         f"Привет, {message.from_user.first_name}! Я StudyAI — твой умный помощник для учебы.\n"
-        "Можешь задать любой вопрос текстом, сократить лекцию или просто скинуть фото параграфа 👇",
+        "Выбери нужный раздел в меню 👇",
         reply_markup=main_keyboard
     )
 
@@ -80,7 +80,7 @@ async def show_subscription(message: Message):
         parse_mode="Markdown"
     )
 
-# --- КНОПКИ ИИ-РЕЖИМОВ ---
+# --- ИИ-РЕЖИМЫ (КНОПКИ) ---
 
 @router.message(F.text == "🤖 Задать вопрос")
 async def ai_question_prompt(message: Message, state: FSMContext):
@@ -90,7 +90,12 @@ async def ai_question_prompt(message: Message, state: FSMContext):
 @router.message(F.text == "📝 Сократить текст")
 async def ai_summarize_prompt(message: Message, state: FSMContext):
     await state.set_state(AIStates.waiting_for_summarize)
-    await message.answer("📝 Отправь длинный текст лекции или параграфа, и я сделаю из него краткую шпаргалку с тезисами и датами.")
+    await message.answer("📝 Отправь длинный текст лекции или параграфа, и я сделаю из него краткую шпаргалку.")
+
+@router.message(F.text == "📷 Разобрать фото")
+async def ai_photo_prompt(message: Message, state: FSMContext):
+    await state.set_state(AIStates.waiting_for_photo)
+    await message.answer("📷 Отправь фото страницы учебника или конспекта, и я сделаю по нему шпаргалку!")
 
 # --- БЛОК УВЕДОМЛЕНИЙ ---
 
@@ -126,7 +131,7 @@ async def process_notification_text(message: Message, state: FSMContext):
 @router.message(NotificationStates.waiting_for_time)
 async def process_notification_time(message: Message, state: FSMContext):
     await state.update_data(time=message.text.strip())
-    await message.answer("В какие дни отправлять? Укажи через запятую (например: `1,3,5` — Пн, Ср, Пт или `everyday` для ежедневных):", parse_mode="Markdown")
+    await message.answer("В какие дни отправлять? Укажи через запятую (например: `1,3,5` или `everyday`):", parse_mode="Markdown")
     await state.set_state(NotificationStates.waiting_for_days)
 
 @router.message(NotificationStates.waiting_for_days)
@@ -144,7 +149,7 @@ async def process_notification_days(message: Message, state: FSMContext):
         reply_markup=menu_keyboard
     )
 
-# --- ОБРАБОТЧИКИ GEMINI (ТЕКСТ, СОКРАЩЕНИЕ И ФОТО) ---
+# --- ОБРАБОТЧИКИ GEMINI (ТЕКСТ И ФОТО) ---
 
 @router.message(AIStates.waiting_for_summarize, F.text)
 async def handle_summarize_text(message: Message, state: FSMContext):
@@ -161,16 +166,15 @@ async def handle_summarize_text(message: Message, state: FSMContext):
             ),
         )
         await state.clear()
-        await message.answer(response.text)
+        await message.answer(response.text, reply_markup=menu_keyboard)
     except Exception as e:
-        await message.answer(f"⚠️ Ошибка при сокращении текста: {e}")
+        await state.clear()
+        await message.answer(f"⚠️ Ошибка при сокращении текста: {e}", reply_markup=menu_keyboard)
 
-@router.message(F.photo)
-async def handle_photo_study(message: Message, state: FSMContext):
-    await state.clear()
+@router.message(AIStates.waiting_for_photo, F.photo)
+async def handle_photo_with_state(message: Message, state: FSMContext):
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
-        # Берем фото в максимальном разрешении и скачиваем в оперативную память
         photo = message.photo[-1]
         buffer = io.BytesIO()
         await message.bot.download(photo, destination=buffer)
@@ -189,11 +193,13 @@ async def handle_photo_study(message: Message, state: FSMContext):
                 temperature=0.4,
             ),
         )
-        await message.answer(response.text)
+        await state.clear()
+        await message.answer(response.text, reply_markup=menu_keyboard)
     except Exception as e:
-        await message.answer(f"⚠️ Не удалось разобрать фото: {e}")
+        await state.clear()
+        await message.answer(f"⚠️ Не удалось разобрать фото: {e}", reply_markup=menu_keyboard)
 
-# Универсальный обработчик для обычных вопросов (работает и после кнопки "Задать вопрос", и просто при отправке текста)
+# Универсальный обработчик для обычных вопросов
 @router.message(F.text)
 async def handle_ai_question(message: Message, state: FSMContext):
     if message.text in MENU_BUTTONS:

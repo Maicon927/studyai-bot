@@ -13,6 +13,7 @@ main_keyboard = ReplyKeyboardMarkup(
 menu_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🤖 Задать вопрос"), KeyboardButton(text="📝 Сократить текст")],
+        [KeyboardButton(text="📷 Разобрать фото")],  # <-- Новая кнопка для фото
         [KeyboardButton(text="🔙 Назад в главное меню")]
     ],
     resize_keyboard=True
