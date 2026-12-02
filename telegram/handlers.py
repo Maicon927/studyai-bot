@@ -18,6 +18,9 @@ router = Router()
 # Инициализируем клиент Gemini с твоим ключом AI_API_KEY
 client = genai.Client(api_key=os.getenv("AI_API_KEY"))
 
+# Актуальная модель, которую требует API
+MODEL_NAME = "gemini-3.5-flash-lite"
+
 SYSTEM_QA = (
     "Ты — StudyAI, дружелюбный и точный учебный помощник для школьников и студентов. "
     "Объясняй сложные темы простым языком, структурируй ответы с помощью списков, "
@@ -106,7 +109,7 @@ async def show_notifications(message: Message):
         await message.answer("У тебя пока нет настроенных уведомлений.")
         return
     
-    text = "📋 **Твои активные уведомления:**\n\n"
+    text = "📋 **Tвои активные уведомления:**\n\n"
     for notif in notifications:
         text += (
             f"🆔 ID: `{notif['id']}`\n"
@@ -158,7 +161,7 @@ async def handle_summarize_text(message: Message, state: FSMContext):
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
         response = await client.aio.models.generate_content(
-            model="gemini-2.5-flash",
+            model=MODEL_NAME,
             contents=f"Сократи этот учебный материал:\n\n{message.text}",
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_SUMMARIZE,
@@ -183,7 +186,7 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
         prompt = message.caption if message.caption else "Сделай краткий пересказ параграфа на фото, выдели главные тезисы и ключевые даты."
 
         response = await client.aio.models.generate_content(
-            model="gemini-2.5-flash",
+            model=MODEL_NAME,
             contents=[
                 types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
                 prompt
@@ -208,7 +211,7 @@ async def handle_ai_question(message: Message, state: FSMContext):
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
         response = await client.aio.models.generate_content(
-            model="gemini-2.5-flash",
+            model=MODEL_NAME,
             contents=message.text,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_QA,
