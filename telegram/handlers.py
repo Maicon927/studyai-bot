@@ -15,10 +15,10 @@ from database.db import add_user, add_notification, get_user_notifications
 
 router = Router()
 
-# Инициализируем клиент Gemini с твоим ключом AI_API_KEY
+# Инициализируем клиент Gemini с ключом AI_API_KEY
 client = genai.Client(api_key=os.getenv("AI_API_KEY"))
 
-# Актуальная модель, которую требует API
+# Актуальная модель для работы
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 SYSTEM_QA = (
@@ -33,6 +33,13 @@ SYSTEM_SUMMARIZE = (
     "1. **Суть в 2 предложениях**\n"
     "2. **Главные тезисы** (3–5 пунктов)\n"
     "3. **Ключевые даты и термины** (если есть в материале)"
+)
+
+SYSTEM_PHOTO_SOLVER = (
+    "Ты — StudyAI, точный учебный помощник и репетитор для школьников и студентов. "
+    "НИКОГДА не здоровайся и не пиши вступительных фраз. "
+    "Пользователь прислал фото с учебным заданием, примером или задачей. Внимательно изучи его, "
+    "объясни суть простым языком и помоги решить задачу или пример шаг за шагом."
 )
 
 MENU_BUTTONS = {
@@ -98,7 +105,7 @@ async def ai_summarize_prompt(message: Message, state: FSMContext):
 @router.message(F.text == "📷 Разобрать фото")
 async def ai_photo_prompt(message: Message, state: FSMContext):
     await state.set_state(AIStates.waiting_for_photo)
-    await message.answer("📷 Отправь фото страницы учебника или конспекта, и я сделаю по нему шпаргалку!")
+    await message.answer("📷 Отправь фото страницы учебника, задачи или примера, и я помогу тебе во всем разобраться!")
 
 # --- БЛОК УВЕДОМЛЕНИЙ ---
 
@@ -109,7 +116,7 @@ async def show_notifications(message: Message):
         await message.answer("У тебя пока нет настроенных уведомлений.")
         return
     
-    text = "📋 **Tвои активные уведомления:**\n\n"
+    text = "📋 **Твои активные уведомления:**\n\n"
     for notif in notifications:
         text += (
             f"🆔 ID: `{notif['id']}`\n"
@@ -174,6 +181,12 @@ async def handle_summarize_text(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(f"⚠️ Ошибка при сокращении текста: {e}", reply_markup=menu_keyboard)
 
+@router.message(AIStates.waiting_for_photo, F.text)
+async def handle_photo_state_text_error(message: Message, state: FSMContext):
+    if message.text in MENU_BUTTONS:
+        return
+    await message.answer("⚠️ Ты нажал «Разобрать фото», но прислал текст. Пожалуйста, отправь изображение с заданием или воспользуйся кнопкой меню.")
+
 @router.message(AIStates.waiting_for_photo, F.photo)
 async def handle_photo_with_state(message: Message, state: FSMContext):
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
@@ -183,7 +196,7 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
         await message.bot.download(photo, destination=buffer)
         image_bytes = buffer.getvalue()
 
-        prompt = message.caption if message.caption else "Сделай краткий пересказ параграфа на фото, выдели главные тезисы и ключевые даты."
+        prompt = message.caption if message.caption else "Объясни, что изображено на фото, и помоги решить задачи или примеры шаг за шагом."
 
         response = await client.aio.models.generate_content(
             model=MODEL_NAME,
@@ -192,7 +205,7 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
                 prompt
             ],
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_SUMMARIZE,
+                system_instruction=SYSTEM_PHOTO_SOLVER,
                 temperature=0.4,
             ),
         )
