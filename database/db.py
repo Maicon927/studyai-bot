@@ -2,6 +2,7 @@ import sqlite3
 from pathlib import Path
 from cryptography.fernet import Fernet
 import os
+from datetime import datetime
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -33,6 +34,11 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
             username TEXT,
+            subscription TEXT DEFAULT 'free',
+            ai_count INTEGER DEFAULT 0,
+            photo_count INTEGER DEFAULT 0,
+            notif_count INTEGER DEFAULT 0,
+            last_date TEXT,
             joined_date TEXT
         )
     """)
@@ -51,10 +57,87 @@ def init_db():
 def add_user(user_id: int, username: str):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    today = datetime.now().strftime("%Y-%m-%d")
     cursor.execute(
-        "INSERT OR IGNORE INTO users (user_id, username) VALUES (?, ?)", 
-        (user_id, username)
+        "INSERT OR IGNORE INTO users (user_id, username, subscription, ai_count, photo_count, notif_count, last_date, joined_date) VALUES (?, ?, 'free', 0, 0, 0, ?, ?)", 
+        (user_id, username, today, today)
     )
+    conn.commit()
+    conn.close()
+
+def _check_and_reset_day(cursor, user_id):
+    today = datetime.now().strftime("%Y-%m-%d")
+    cursor.execute("SELECT last_date FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if row and row[0] != today:
+        cursor.execute("UPDATE users SET ai_count = 0, photo_count = 0, last_date = ? WHERE user_id = ?", (today, user_id))
+
+def check_and_use_limit(user_id: int, limit_type: str) -> tuple[bool, str]:
+    """
+    Проверяет лимиты пользователя.
+    limit_type: 'ai', 'photo', 'notif'
+    Лимиты:
+    - free: 3 AI, 3 фото, 1 уведомление
+    - medium: 10 AI, 8 фото, 3 уведомления
+    - pro: 30 AI, 15 фото, 8 уведомлений
+    - max: безлимит
+    """
+    limits = {
+        'free':   {'ai': 3,  'photo': 3,  'notif': 1},
+        'medium': {'ai': 10, 'photo': 8,  'notif': 3},
+        'pro':    {'ai': 30, 'photo': 15, 'notif': 8},
+        'max':    {'ai': 999999, 'photo': 999999, 'notif': 999999}
+    }
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _check_and_reset_day(cursor, user_id)
+
+    cursor.execute("SELECT subscription, ai_count, photo_count, notif_count FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return False, "Пользователь не найден."
+
+    sub, ai_c, photo_c, notif_c = row
+    sub = sub.lower() if sub in limits else 'free'
+    user_limits = limits[sub]
+
+    if limit_type == 'ai':
+        if ai_c >= user_limits['ai']:
+            conn.close()
+            return False, f"⚠️ <b>Лимит текстовых запросов исчерпан!</b>\nТвой тариф <b>{sub.upper()}</b> позволяет делать до {user_limits['ai']} запросов ИИ в день."
+        cursor.execute("UPDATE users SET ai_count = ai_count + 1 WHERE user_id = ?", (user_id,))
+
+    elif limit_type == 'photo':
+        if photo_c >= user_limits['photo']:
+            conn.close()
+            return False, f"⚠️ <b>Лимит разбора фото исчерпан!</b>\nТвой тариф <b>{sub.upper()}</b> позволяет разбирать до {user_limits['photo']} фото в день."
+        cursor.execute("UPDATE users SET photo_count = photo_count + 1 WHERE user_id = ?", (user_id,))
+
+    elif limit_type == 'notif':
+        if notif_c >= user_limits['notif']:
+            conn.close()
+            return False, f"⚠️ <b>Лимит уведомлений исчерпан!</b>\nТвой тариф <b>{sub.upper()}</b> позволяет хранить до {user_limits['notif']} активных уведомлений."
+        cursor.execute("UPDATE users SET notif_count = notif_count + 1 WHERE user_id = ?", (user_id,))
+
+    conn.commit()
+    conn.close()
+    return True, ""
+
+def get_user_info(user_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    _check_and_reset_day(cursor, user_id)
+    cursor.execute("SELECT subscription, ai_count, photo_count, notif_count FROM users WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return row
+
+def set_user_subscription(user_id: int, sub_name: str):
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET subscription = ? WHERE user_id = ?", (sub_name.lower(), user_id))
     conn.commit()
     conn.close()
 
