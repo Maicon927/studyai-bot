@@ -172,4 +172,32 @@ def get_user_notifications(user_id: int):
         })
     return notifications
 
+def get_all_notifications():
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, user_id, time, days, message_text FROM notifications")
+    rows = cursor.fetchall()
+    conn.close()
+
+    notifications = []
+    for row in rows:
+        notifications.append({
+            "id": row[0],
+            "user_id": row[1],
+            "time": row[2],
+            "days": row[3],
+            "message_text": decrypt(row[4])
+        })
+    return notifications
+
+def delete_notification(notification_id: int, user_id: int) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    # Удаляем только если уведомление принадлежит этому пользователю
+    cursor.execute("DELETE FROM notifications WHERE id = ? AND user_id = ?", (notification_id, user_id))
+    rows_affected = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return rows_affected > 0
+
 init_db()
