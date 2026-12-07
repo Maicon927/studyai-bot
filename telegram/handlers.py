@@ -18,6 +18,9 @@ from database.db import (
 
 router = Router()
 
+# Твой уникальный администраторский ID
+ADMIN_ID = 8934915533
+
 client = genai.Client(api_key=os.getenv("AI_API_KEY"))
 MODEL_NAME = "gemini-3.5-flash-lite"
 
@@ -62,6 +65,11 @@ async def cmd_start(message: Message, state: FSMContext):
 
 @router.message(Command("setsub"))
 async def change_subscription(message: Message):
+    # Проверка прав администратора
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("❌ У тебя нет прав на выполнение этой команды.")
+        return
+
     args = message.text.split()
     if len(args) < 2 or args[1].lower() not in ['free', 'medium', 'pro', 'max']:
         await message.answer("Использование: <code>/setsub free</code>, <code>/setsub medium</code>, <code>/setsub pro</code> или <code>/setsub max</code>", parse_mode="HTML")
@@ -159,7 +167,6 @@ async def show_notifications(message: Message):
 
 @router.message(F.text == "➕ Добавить уведомление")
 async def start_notification_creation(message: Message, state: FSMContext):
-    # Проверка лимита уведомлений перед началом создания
     allowed, err_msg = check_and_use_limit(message.from_user.id, 'notif')
     if not allowed:
         await message.answer(err_msg, parse_mode="HTML", reply_markup=menu_keyboard)
@@ -264,7 +271,6 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(f"⚠️ Не удалось разобрать фото: {e}", reply_markup=menu_keyboard)
 
-# Универсальный обработчик для обычных вопросов
 @router.message(F.text)
 async def handle_ai_question(message: Message, state: FSMContext):
     if message.text in MENU_BUTTONS:
