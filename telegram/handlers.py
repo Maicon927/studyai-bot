@@ -1,7 +1,7 @@
 import io
 import os
 from aiogram import Router, F
-from aiogram.types import Message
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.enums import ChatAction
@@ -11,9 +11,11 @@ from google.genai import types
 
 from telegram.keyboards import main_keyboard, menu_keyboard
 from telegram.states import NotificationStates, AIStates
+
 from database.db import (
     add_user, add_notification, get_user_notifications, 
-    check_and_use_limit, get_user_info, set_user_subscription
+    check_and_use_limit, get_user_info, set_user_subscription,
+    delete_notification
 )
 
 router = Router()
@@ -154,16 +156,33 @@ async def show_notifications(message: Message):
         await message.answer("У тебя пока нет настроенных уведомлений.")
         return
     
-    text = "📋 <b>Твои активные уведомления:</b>\n\n"
+    await message.answer("📋 <b>Твои активные уведомления:</b>", parse_mode="HTML")
     for notif in notifications:
-        text += (
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"del_notif_{notif['id']}")]
+        ])
+        
+        text = (
             f"🆔 ID: <code>{notif['id']}</code>\n"
             f"⏰ Время: <code>{notif['time']}</code>\n"
             f"📅 Дни: <code>{notif['days']}</code>\n"
-            f"💬 Текст: {notif['message_text']}\n"
-            "-------------------\n"
+            f"💬 Текст: {notif['message_text']}"
         )
-    await message.answer(text, parse_mode="HTML")
+        await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+
+@router.callback_query(F.data.startswith("del_notif_"))
+async def process_delete_notification(callback: CallbackQuery):
+    notif_id = int(callback.data.split("_")[2])
+    user_id = callback.from_user.id
+    
+    success = delete_notification(notif_id, user_id)
+    
+    if success:
+        await callback.message.edit_text("✅ Уведомление успешно удалено!")
+    else:
+        await callback.answer("⚠️ Не удалось найти это уведомление.", show_alert=True)
+    
+    await callback.answer()
 
 @router.message(F.text == "➕ Добавить уведомление")
 async def start_notification_creation(message: Message, state: FSMContext):
