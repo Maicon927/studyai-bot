@@ -11,14 +11,14 @@ from google.genai import types
 
 from telegram.keyboards import main_keyboard, menu_keyboard
 from telegram.states import NotificationStates, AIStates
-from database.db import add_user, add_notification, get_user_notifications
+from database.db import (
+    add_user, add_notification, get_user_notifications, 
+    check_and_use_limit, get_user_info, set_user_subscription
+)
 
 router = Router()
 
-# Инициализируем клиент Gemini с ключом AI_API_KEY
 client = genai.Client(api_key=os.getenv("AI_API_KEY"))
-
-# Актуальная модель для работы
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 SYSTEM_QA = (
@@ -40,7 +40,7 @@ SYSTEM_PHOTO_SOLVER = (
     "Ты — StudyAI, точный учебный помощник и репетитор для школьников и студентов. "
     "НИКОГДА не здоровайся и не пиши вступительных фраз. "
     "Пользователь прислал фото с заданием. Внимательно изучи его, объясни суть простым языком "
-    "и помоги решить задачу шаг за шагом. Используй <b>теги</b> для выделения ключевых шагов ответа."
+    "и помоги решить задачу шаг за шаг. Используй <b>теги</b> для выделения ключевых шагов ответа."
 )
 
 MENU_BUTTONS = {
@@ -60,6 +60,17 @@ async def cmd_start(message: Message, state: FSMContext):
         parse_mode="HTML"
     )
 
+@router.message(Command("setsub"))
+async def change_subscription(message: Message):
+    args = message.text.split()
+    if len(args) < 2 or args[1].lower() not in ['free', 'medium', 'pro', 'max']:
+        await message.answer("Использование: <code>/setsub free</code>, <code>/setsub medium</code>, <code>/setsub pro</code> или <code>/setsub max</code>", parse_mode="HTML")
+        return
+    
+    new_sub = args[1].lower()
+    set_user_subscription(message.from_user.id, new_sub)
+    await message.answer(f"✅ Твой тариф успешно изменен на: <b>{new_sub.upper()}</b>", parse_mode="HTML")
+
 @router.message(F.text == "📂 Меню")
 async def open_menu(message: Message, state: FSMContext):
     await state.clear()
@@ -74,23 +85,40 @@ async def back_to_main(message: Message, state: FSMContext):
 async def show_profile(message: Message):
     user = message.from_user
     notifications = get_user_notifications(user.id)
+    user_data = get_user_info(user.id)
+    
+    sub = user_data[0].upper() if user_data else "FREE"
+    ai_c = user_data[1] if user_data else 0
+    photo_c = user_data[2] if user_data else 0
+    notif_c = user_data[3] if user_data else len(notifications)
+
     profile_text = (
         f"👤 <b>Твой профиль:</b>\n\n"
         f"🆔 ID: <code>{user.id}</code>\n"
         f"📛 Имя: <b>{user.first_name}</b>\n"
-        f"username: @{user.username if user.username else 'не указан'}\n"
+        f"⭐ Тариф: <b>{sub}</b>\n"
+        f"🤖 Запросов ИИ сегодня: <b>{ai_c}</b>\n"
+        f"📷 Фото разобрано сегодня: <b>{photo_c}</b>\n"
         f"🔔 Активных уведомлений: <b>{len(notifications)}</b>"
     )
     await message.answer(profile_text, parse_mode="HTML")
 
 @router.message(F.text == "⭐ Подписка")
 async def show_subscription(message: Message):
-    await message.answer(
-        "⭐ <b>Информация о подписке:</b>\n\n"
-        "У тебя активна <b>Бесплатная версия</b> ($0 budget! 🚀).\n"
-        "Все функции ИИ, шифрование данных и уведомления доступны тебе без ограничений.",
-        parse_mode="HTML"
+    user_data = get_user_info(message.from_user.id)
+    sub = user_data[0].lower() if user_data else "free"
+
+    tariffs_info = (
+        "⭐ <b>Управление подпиской и лимиты:</b>\n\n"
+        f"Твой текущий тариф: <b>{sub.upper()}</b>\n\n"
+        "<b>📋 Доступные тарифы:</b>\n"
+        "• <b>Free:</b> 3 запроса ИИ, 3 фото, 1 уведомление\n"
+        "• <b>Medium:</b> 10 запросов ИИ, 8 фото, 3 уведомления\n"
+        "• <b>Pro:</b> 30 запросов ИИ, 15 фото, 8 уведомлений\n"
+        "• <b>Max:</b> Безлимит (все лимиты сняты 🚀)\n\n"
+        "💬 Для смены тарифа обратись к администратору."
     )
+    await message.answer(tariffs_info, parse_mode="HTML")
 
 # --- ИИ-РЕЖИМЫ (КНОПКИ) ---
 
@@ -131,6 +159,12 @@ async def show_notifications(message: Message):
 
 @router.message(F.text == "➕ Добавить уведомление")
 async def start_notification_creation(message: Message, state: FSMContext):
+    # Проверка лимита уведомлений перед началом создания
+    allowed, err_msg = check_and_use_limit(message.from_user.id, 'notif')
+    if not allowed:
+        await message.answer(err_msg, parse_mode="HTML", reply_markup=menu_keyboard)
+        return
+
     await message.answer("Введи текст для уведомления, которое хочешь получать:")
     await state.set_state(NotificationStates.waiting_for_text)
 
@@ -167,6 +201,13 @@ async def process_notification_days(message: Message, state: FSMContext):
 async def handle_summarize_text(message: Message, state: FSMContext):
     if message.text in MENU_BUTTONS:
         return
+    
+    allowed, err_msg = check_and_use_limit(message.from_user.id, 'ai')
+    if not allowed:
+        await state.clear()
+        await message.answer(err_msg, reply_markup=menu_keyboard, parse_mode="HTML")
+        return
+
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
         response = await client.aio.models.generate_content(
@@ -191,6 +232,12 @@ async def handle_photo_state_text_error(message: Message, state: FSMContext):
 
 @router.message(AIStates.waiting_for_photo, F.photo)
 async def handle_photo_with_state(message: Message, state: FSMContext):
+    allowed, err_msg = check_and_use_limit(message.from_user.id, 'photo')
+    if not allowed:
+        await state.clear()
+        await message.answer(err_msg, reply_markup=menu_keyboard, parse_mode="HTML")
+        return
+
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
         photo = message.photo[-1]
@@ -222,6 +269,13 @@ async def handle_photo_with_state(message: Message, state: FSMContext):
 async def handle_ai_question(message: Message, state: FSMContext):
     if message.text in MENU_BUTTONS:
         return
+    
+    allowed, err_msg = check_and_use_limit(message.from_user.id, 'ai')
+    if not allowed:
+        await state.clear()
+        await message.answer(err_msg, parse_mode="HTML")
+        return
+
     await state.clear()
     await message.bot.send_chat_action(chat_id=message.chat.id, action=ChatAction.TYPING)
     try:
