@@ -23,10 +23,11 @@ from telegram.states import NotificationStates, AIStates, AdminStates
 
 from database.db import (
     LIMITS, add_user, add_notification, get_user_notifications,
-    check_and_use_limit, get_user_details, set_user_subscription,
-    set_user_timezone, delete_notification, add_chat_message,
-    get_chat_history, clear_chat_history, record_payment,
-    get_bot_stats, get_all_user_ids
+    get_notification_by_id, toggle_notification, update_notification_time,
+    update_notification_text, check_and_use_limit, get_user_details,
+    set_user_subscription, set_user_timezone, delete_notification,
+    add_chat_message, get_chat_history, clear_chat_history,
+    record_payment, get_bot_stats, get_all_user_ids
 )
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -185,11 +186,61 @@ async def _send_ai_response(message: Message, raw_text: str | None, reply_markup
         except TelegramBadRequest:
             await message.answer(chunk, reply_markup=markup, parse_mode=None)
 
+DAY_NAMES_SHORT = {
+    "1": "Пн", "2": "Вт", "3": "Ср", "4": "Чт",
+    "5": "Пт", "6": "Сб", "7": "Вс",
+}
+
 def _format_tz(offset: int) -> str:
     return f"UTC+{offset}" if offset >= 0 else f"UTC{offset}"
 
 def _format_limit(value: int) -> str:
     return "∞" if value >= 999999 else str(value)
+
+def _format_days_human(days: str) -> str:
+    if not days:
+        return "—"
+    if days.strip().lower() == "everyday":
+        return "Каждый день"
+    parts = [DAY_NAMES_SHORT.get(d.strip(), d.strip()) for d in days.split(",") if d.strip()]
+    return ", ".join(parts) if parts else days
+
+def _render_notification_card(notif: dict) -> tuple[str, InlineKeyboardMarkup]:
+    is_active = notif.get("is_active", True)
+    status_label = "🟢 Включено" if is_active else "⏸ На паузе"
+    toggle_label = "⏸ Выкл" if is_active else "▶️ Вкл"
+
+    text = (
+        f"🆔 ID: <code>{notif['id']}</code> • <b>{status_label}</b>\n"
+        f"⏰ Время: <code>{html.escape(notif['time'])}</code>\n"
+        f"📅 Дни: <code>{html.escape(_format_days_human(notif['days']))}</code>\n"
+        f"💬 Текст: {html.escape(notif['message_text'])}"
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text=toggle_label, callback_data=f"toggle_notif_{notif['id']}"),
+            InlineKeyboardButton(text="🗑 Удалить", callback_data=f"del_notif_{notif['id']}"),
+        ],
+        [
+            InlineKeyboardButton(text="⏰ Время", callback_data=f"edit_notif_time_{notif['id']}"),
+            InlineKeyboardButton(text="✏️ Текст", callback_data=f"edit_notif_text_{notif['id']}"),
+        ],
+    ])
+    return text, keyboard
+
+def _build_days_picker_keyboard(selected_days: list[str]) -> InlineKeyboardMarkup:
+    selected_set = set(selected_days)
+
+    def _day_btn(day_num: str) -> InlineKeyboardButton:
+        prefix = "✅ " if day_num in selected_set else ""
+        return InlineKeyboardButton(text=f"{prefix}{DAY_NAMES_SHORT[day_num]}", callback_data=f"pick_day_{day_num}")
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_day_btn("1"), _day_btn("2"), _day_btn("3"), _day_btn("4")],
+        [_day_btn("5"), _day_btn("6"), _day_btn("7")],
+        [InlineKeyboardButton(text="📅 Каждый день", callback_data="pick_day_everyday")],
+        [InlineKeyboardButton(text="✅ Готово", callback_data="pick_day_done")],
+    ])
 
 def _build_tz_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -552,24 +603,80 @@ async def ai_photo_prompt(message: Message, state: FSMContext):
 async def show_notifications(message: Message, state: FSMContext):
     await state.clear()
     _ensure_user(message)
+    details = get_user_details(message.from_user.id)
+    tz_offset = details["timezone_offset"] if details else 3
     notifications = get_user_notifications(message.from_user.id)
+
+    tz_keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🌍 Изменить часовой пояс", callback_data="choose_tz")]
+    ])
+
     if not notifications:
-        await message.answer("У тебя пока нет настроенных уведомлений.")
-        return
-    
-    await message.answer("📋 <b>Твои активные уведомления:</b>", parse_mode="HTML")
-    for notif in notifications:
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🗑 Удалить", callback_data=f"del_notif_{notif['id']}")]
-        ])
-        
-        text = (
-            f"🆔 ID: <code>{notif['id']}</code>\n"
-            f"⏰ Время: <code>{html.escape(notif['time'])}</code>\n"
-            f"📅 Дни: <code>{html.escape(notif['days'])}</code>\n"
-            f"💬 Текст: {html.escape(notif['message_text'])}"
+        await message.answer(
+            f"У тебя пока нет настроенных уведомлений.\n"
+            f"🌍 Часовой пояс: <b>{_format_tz(tz_offset)}</b>\n\n"
+            "Нажми <b>«➕ Добавить уведомление»</b>, чтобы создать первое напоминание!",
+            parse_mode="HTML",
+            reply_markup=tz_keyboard,
         )
+        return
+
+    await message.answer(
+        f"📋 <b>Твои уведомления</b> (часовой пояс: <b>{_format_tz(tz_offset)}</b>):",
+        parse_mode="HTML",
+        reply_markup=tz_keyboard,
+    )
+    for notif in notifications:
+        text, keyboard = _render_notification_card(notif)
         await message.answer(text, parse_mode="HTML", reply_markup=keyboard)
+
+@router.callback_query(F.data.startswith("toggle_notif_"))
+async def process_toggle_notification(callback: CallbackQuery):
+    notif_id = int(callback.data.removeprefix("toggle_notif_"))
+    user_id = callback.from_user.id
+    new_state = toggle_notification(notif_id, user_id)
+    if new_state is None:
+        await callback.answer("⚠️ Не удалось найти это уведомление.", show_alert=True)
+        return
+
+    notif = get_notification_by_id(notif_id, user_id)
+    if notif:
+        text, keyboard = _render_notification_card(notif)
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    await callback.answer("▶️ Уведомление включено" if new_state else "⏸ Уведомление поставлено на паузу")
+
+@router.callback_query(F.data.startswith("edit_notif_time_"))
+async def process_edit_notif_time_start(callback: CallbackQuery, state: FSMContext):
+    notif_id = int(callback.data.removeprefix("edit_notif_time_"))
+    notif = get_notification_by_id(notif_id, callback.from_user.id)
+    if not notif:
+        await callback.answer("⚠️ Не удалось найти это уведомление.", show_alert=True)
+        return
+
+    await state.set_state(NotificationStates.waiting_for_edit_time)
+    await state.update_data(edit_notif_id=notif_id)
+    await callback.message.answer(
+        f"⏰ Введи новое время для уведомления #{notif_id} в формате ЧЧ:ММ (например, <code>09:30</code>):",
+        parse_mode="HTML",
+        reply_markup=cancel_keyboard,
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("edit_notif_text_"))
+async def process_edit_notif_text_start(callback: CallbackQuery, state: FSMContext):
+    notif_id = int(callback.data.removeprefix("edit_notif_text_"))
+    notif = get_notification_by_id(notif_id, callback.from_user.id)
+    if not notif:
+        await callback.answer("⚠️ Не удалось найти это уведомление.", show_alert=True)
+        return
+
+    await state.set_state(NotificationStates.waiting_for_edit_text)
+    await state.update_data(edit_notif_id=notif_id)
+    await callback.message.answer(
+        f"✏️ Введи новый текст для уведомления #{notif_id}:",
+        reply_markup=cancel_keyboard,
+    )
+    await callback.answer()
 
 @router.callback_query(F.data.startswith("del_notif_"))
 async def process_delete_notification(callback: CallbackQuery):
@@ -583,6 +690,72 @@ async def process_delete_notification(callback: CallbackQuery):
     else:
         await callback.answer("⚠️ Не удалось найти это уведомление.", show_alert=True)
     
+    await callback.answer()
+
+async def _finalize_notification_creation(user_id: int, state: FSMContext, parsed_days: str) -> tuple[bool, str]:
+    user_data = await state.get_data()
+    time_val = user_data.get("time")
+    msg_text = user_data.get("message_text")
+    if not time_val or not msg_text:
+        await state.clear()
+        return False, "⚠️ Данные создания уведомления устарели. Пожалуйста, начни заново через «➕ Добавить уведомление»."
+
+    allowed, err_msg = check_and_use_limit(user_id, 'notif')
+    if not allowed:
+        await state.clear()
+        return False, err_msg
+
+    add_notification(
+        user_id=user_id,
+        time=time_val,
+        days=parsed_days,
+        message_text=msg_text,
+    )
+    await state.clear()
+    return True, (
+        f"✅ Уведомление создано и зашифровано!\n\n"
+        f"⏰ Время: <code>{html.escape(time_val)}</code>\n"
+        f"📅 Дни: <code>{html.escape(_format_days_human(parsed_days))}</code>\n"
+        f"💬 Текст: {html.escape(msg_text)}"
+    )
+
+@router.callback_query(NotificationStates.waiting_for_days, F.data.startswith("pick_day_"))
+async def process_pick_day_callback(callback: CallbackQuery, state: FSMContext):
+    action = callback.data.removeprefix("pick_day_")
+    user_id = callback.from_user.id
+
+    if action == "everyday":
+        ok, result_text = await _finalize_notification_creation(user_id, state, "everyday")
+        await callback.message.edit_text(result_text, parse_mode="HTML")
+        await callback.message.answer("Что делаем дальше?", reply_markup=menu_keyboard)
+        await callback.answer()
+        return
+
+    if action == "done":
+        data = await state.get_data()
+        selected_days = sorted(data.get("selected_days", []), key=int)
+        if not selected_days:
+            await callback.answer("⚠️ Сначала выбери хотя бы один день или нажми «Каждый день».", show_alert=True)
+            return
+        ok, result_text = await _finalize_notification_creation(user_id, state, ",".join(selected_days))
+        await callback.message.edit_text(result_text, parse_mode="HTML")
+        await callback.message.answer("Что делаем дальше?", reply_markup=menu_keyboard)
+        await callback.answer()
+        return
+
+    if action in DAY_NAMES_SHORT:
+        data = await state.get_data()
+        selected_days = list(data.get("selected_days", []))
+        if action in selected_days:
+            selected_days.remove(action)
+        else:
+            selected_days.append(action)
+        selected_days.sort(key=int)
+        await state.update_data(selected_days=selected_days)
+        await callback.message.edit_reply_markup(reply_markup=_build_days_picker_keyboard(selected_days))
+        await callback.answer()
+        return
+
     await callback.answer()
 
 @router.message(F.text == "➕ Добавить уведомление")
@@ -646,6 +819,48 @@ async def process_custom_timezone(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(f"✅ Часовой пояс сохранён: <b>{_format_tz(offset)}</b>", parse_mode="HTML", reply_markup=main_keyboard)
 
+@router.message(NotificationStates.waiting_for_edit_time)
+async def process_edit_notification_time(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("⚠️ Введи время текстом в формате ЧЧ:ММ (например, <code>09:30</code>):", parse_mode="HTML")
+        return
+    parsed_time = _parse_notification_time(message.text)
+    if not parsed_time:
+        await message.answer("⚠️ Неверный формат времени. Напиши в формате ЧЧ:ММ, например <code>08:30</code>.", parse_mode="HTML")
+        return
+
+    data = await state.get_data()
+    notif_id = data.get("edit_notif_id")
+    await state.clear()
+    if not notif_id or not update_notification_time(notif_id, message.from_user.id, parsed_time):
+        await message.answer("⚠️ Не удалось обновить уведомление.", reply_markup=menu_keyboard)
+        return
+
+    await message.answer(
+        f"✅ Время уведомления #{notif_id} изменено на <code>{parsed_time}</code>!",
+        parse_mode="HTML",
+        reply_markup=menu_keyboard,
+    )
+
+@router.message(NotificationStates.waiting_for_edit_text)
+async def process_edit_notification_text(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip():
+        await message.answer("⚠️ Пожалуйста, отправь новый текст напоминания.")
+        return
+
+    data = await state.get_data()
+    notif_id = data.get("edit_notif_id")
+    new_text = message.text.strip()
+    await state.clear()
+    if not notif_id or not update_notification_text(notif_id, message.from_user.id, new_text):
+        await message.answer("⚠️ Не удалось обновить уведомление.", reply_markup=menu_keyboard)
+        return
+
+    await message.answer(
+        f"✅ Текст уведомления #{notif_id} обновлён!",
+        reply_markup=menu_keyboard,
+    )
+
 @router.message(NotificationStates.waiting_for_text)
 async def process_notification_text(message: Message, state: FSMContext):
     if not message.text or not message.text.strip():
@@ -664,38 +879,27 @@ async def process_notification_time(message: Message, state: FSMContext):
     if not parsed_time:
         await message.answer("⚠️ Неверный формат времени. Напиши в формате ЧЧ:ММ, например <code>08:30</code> или <code>18:00</code>.", parse_mode="HTML")
         return
-    await state.update_data(time=parsed_time)
-    await message.answer("В какие дни отправлять? Укажи цифры 1–7 через запятую (1 = ПН, 7 = ВС), например <code>1,3,5</code> или <code>everyday</code>:", parse_mode="HTML")
+    await state.update_data(time=parsed_time, selected_days=[])
     await state.set_state(NotificationStates.waiting_for_days)
+    await message.answer(
+        "📅 Выбери дни недели кнопками ниже и нажми <b>«✅ Готово»</b>\n"
+        "(или просто напиши их текстом, например <code>1,3,5</code> или <code>everyday</code>):",
+        parse_mode="HTML",
+        reply_markup=_build_days_picker_keyboard([]),
+    )
 
 @router.message(NotificationStates.waiting_for_days)
 async def process_notification_days(message: Message, state: FSMContext):
     if not message.text:
-        await message.answer("⚠️ Укажи дни текстом, например <code>1,3,5</code> или <code>everyday</code>:", parse_mode="HTML")
+        await message.answer("⚠️ Выбери дни кнопками выше или укажи текстом, например <code>1,3,5</code> или <code>everyday</code>:", parse_mode="HTML")
         return
     parsed_days = _parse_notification_days(message.text)
     if not parsed_days:
-        await message.answer("⚠️ Не понял дни недели. Введи цифры от 1 до 7 через запятую (например <code>1,3,5</code>) или <code>everyday</code>:", parse_mode="HTML")
+        await message.answer("⚠️ Не понял дни недели. Нажми кнопки выше или введи цифры от 1 до 7 (например <code>1,3,5</code>) или <code>everyday</code>:", parse_mode="HTML")
         return
 
-    allowed, err_msg = check_and_use_limit(message.from_user.id, 'notif')
-    if not allowed:
-        await state.clear()
-        await message.answer(err_msg, parse_mode="HTML", reply_markup=menu_keyboard)
-        return
-
-    user_data = await state.get_data()
-    add_notification(
-        user_id=message.from_user.id,
-        time=user_data.get("time"),
-        days=parsed_days,
-        message_text=user_data.get("message_text")
-    )
-    await state.clear()
-    await message.answer(
-        "✅ Уведомление успешно создано и надежно зашифровано в базе данных!",
-        reply_markup=menu_keyboard
-    )
+    _, result_text = await _finalize_notification_creation(message.from_user.id, state, parsed_days)
+    await message.answer(result_text, parse_mode="HTML", reply_markup=menu_keyboard)
 
 # --- ОБРАБОТЧИКИ GEMINI (ТЕКСТ И ФОТО) ---
 

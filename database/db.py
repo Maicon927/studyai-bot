@@ -67,9 +67,14 @@ def init_db():
             user_id INTEGER,
             time TEXT,
             days TEXT,
-            message_text TEXT
+            message_text TEXT,
+            is_active INTEGER DEFAULT 1
         )
     """)
+    cursor.execute("PRAGMA table_info(notifications)")
+    notif_cols = {row[1] for row in cursor.fetchall()}
+    if "is_active" not in notif_cols:
+        cursor.execute("ALTER TABLE notifications ADD COLUMN is_active INTEGER DEFAULT 1")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS chat_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -288,7 +293,7 @@ def add_notification(user_id: int, time: str, days: str, message_text: str):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO notifications (user_id, time, days, message_text) VALUES (?, ?, ?, ?)",
+        "INSERT INTO notifications (user_id, time, days, message_text, is_active) VALUES (?, ?, ?, ?, 1)",
         (user_id, time, days, encrypted_message)
     )
     cursor.execute(
@@ -302,7 +307,7 @@ def get_user_notifications(user_id: int):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, time, days, message_text FROM notifications WHERE user_id = ?",
+        "SELECT id, time, days, message_text, COALESCE(is_active, 1) FROM notifications WHERE user_id = ? ORDER BY id ASC",
         (user_id,)
     )
     rows = cursor.fetchall()
@@ -314,9 +319,74 @@ def get_user_notifications(user_id: int):
             "id": row[0],
             "time": row[1],
             "days": row[2],
-            "message_text": decrypt(row[3])
+            "message_text": decrypt(row[3]),
+            "is_active": bool(row[4]),
         })
     return notifications
+
+def get_notification_by_id(notification_id: int, user_id: int) -> dict | None:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, time, days, message_text, COALESCE(is_active, 1) FROM notifications WHERE id = ? AND user_id = ?",
+        (notification_id, user_id)
+    )
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    return {
+        "id": row[0],
+        "time": row[1],
+        "days": row[2],
+        "message_text": decrypt(row[3]),
+        "is_active": bool(row[4]),
+    }
+
+def toggle_notification(notification_id: int, user_id: int) -> bool | None:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT COALESCE(is_active, 1) FROM notifications WHERE id = ? AND user_id = ?",
+        (notification_id, user_id)
+    )
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return None
+    new_state = 0 if row[0] else 1
+    cursor.execute(
+        "UPDATE notifications SET is_active = ? WHERE id = ? AND user_id = ?",
+        (new_state, notification_id, user_id)
+    )
+    conn.commit()
+    conn.close()
+    return bool(new_state)
+
+def update_notification_time(notification_id: int, user_id: int, new_time: str) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE notifications SET time = ? WHERE id = ? AND user_id = ?",
+        (new_time, notification_id, user_id)
+    )
+    updated = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return updated
+
+def update_notification_text(notification_id: int, user_id: int, new_text: str) -> bool:
+    encrypted_message = encrypt(new_text)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE notifications SET message_text = ? WHERE id = ? AND user_id = ?",
+        (encrypted_message, notification_id, user_id)
+    )
+    updated = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return updated
 
 def get_all_notifications():
     conn = sqlite3.connect(DB_PATH)
@@ -326,6 +396,7 @@ def get_all_notifications():
         SELECT n.id, n.user_id, n.time, n.days, n.message_text, COALESCE(u.timezone_offset, ?)
         FROM notifications n
         LEFT JOIN users u ON n.user_id = u.user_id
+        WHERE COALESCE(n.is_active, 1) = 1
         """,
         (DEFAULT_TZ_OFFSET,)
     )
