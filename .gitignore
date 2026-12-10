@@ -1,0 +1,26 @@
+# Секреты и ключи (НИКОГДА не загружать на GitHub!)
+.env
+.env.*
+.encryption_key
+
+# База данных SQLite
+*.db
+*.sqlite
+*.sqlite3
+
+# Кэш и временные файлы Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Виртуальные окружения
+.venv/
+venv/
+env/
+
+# Настройки редактора и ОС
+.vscode/
+.DS_Store
+Thumbs.db

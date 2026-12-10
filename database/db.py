@@ -1,21 +1,8 @@
 import sqlite3
 from pathlib import Path
-from cryptography.fernet import Fernet
 import os
 from datetime import datetime
-from dotenv import load_dotenv
-
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-key = os.getenv("ENCRYPTION_KEY")
-if not key:
-    key = Fernet.generate_key()
-cipher = Fernet(key)
-
-def encrypt(text: str) -> str:
-    return cipher.encrypt(text.encode()).decode()
-
-def decrypt(token: str) -> str:
-    return cipher.decrypt(token.encode()).decode()
+from services.secure import encrypt, decrypt
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if os.path.exists("E:/Main"):
@@ -116,10 +103,11 @@ def check_and_use_limit(user_id: int, limit_type: str) -> tuple[bool, str]:
         cursor.execute("UPDATE users SET photo_count = photo_count + 1 WHERE user_id = ?", (user_id,))
 
     elif limit_type == 'notif':
-        if notif_c >= user_limits['notif']:
+        cursor.execute("SELECT COUNT(*) FROM notifications WHERE user_id = ?", (user_id,))
+        active_notifs = cursor.fetchone()[0]
+        if active_notifs >= user_limits['notif']:
             conn.close()
             return False, f"⚠️ <b>Лимит уведомлений исчерпан!</b>\nТвой тариф <b>{sub.upper()}</b> позволяет хранить до {user_limits['notif']} активных уведомлений."
-        cursor.execute("UPDATE users SET notif_count = notif_count + 1 WHERE user_id = ?", (user_id,))
 
     conn.commit()
     conn.close()
@@ -129,17 +117,20 @@ def get_user_info(user_id: int):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     _check_and_reset_day(cursor, user_id)
+    conn.commit()
     cursor.execute("SELECT subscription, ai_count, photo_count, notif_count FROM users WHERE user_id = ?", (user_id,))
     row = cursor.fetchone()
     conn.close()
     return row
 
-def set_user_subscription(user_id: int, sub_name: str):
+def set_user_subscription(user_id: int, sub_name: str) -> bool:
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET subscription = ? WHERE user_id = ?", (sub_name.lower(), user_id))
+    updated = cursor.rowcount > 0
     conn.commit()
     conn.close()
+    return updated
 
 def add_notification(user_id: int, time: str, days: str, message_text: str):
     encrypted_message = encrypt(message_text)
@@ -148,6 +139,10 @@ def add_notification(user_id: int, time: str, days: str, message_text: str):
     cursor.execute(
         "INSERT INTO notifications (user_id, time, days, message_text) VALUES (?, ?, ?, ?)",
         (user_id, time, days, encrypted_message)
+    )
+    cursor.execute(
+        "UPDATE users SET notif_count = (SELECT COUNT(*) FROM notifications WHERE user_id = ?) WHERE user_id = ?",
+        (user_id, user_id)
     )
     conn.commit()
     conn.close()
@@ -196,6 +191,11 @@ def delete_notification(notification_id: int, user_id: int) -> bool:
     # Удаляем только если уведомление принадлежит этому пользователю
     cursor.execute("DELETE FROM notifications WHERE id = ? AND user_id = ?", (notification_id, user_id))
     rows_affected = cursor.rowcount
+    if rows_affected > 0:
+        cursor.execute(
+            "UPDATE users SET notif_count = (SELECT COUNT(*) FROM notifications WHERE user_id = ?) WHERE user_id = ?",
+            (user_id, user_id)
+        )
     conn.commit()
     conn.close()
     return rows_affected > 0
