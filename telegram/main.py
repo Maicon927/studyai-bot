@@ -2,7 +2,7 @@ import asyncio
 import html
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from aiohttp import web
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -55,37 +55,46 @@ def _is_notification_day(days: str, weekday_1_to_7: int) -> bool:
 # Фоновый планировщик уведомлений
 async def notification_scheduler(bot: Bot):
     print("⏰ Планировщик уведомлений запущен!")
-    last_checked_minute = None
+    last_sent_by_notif: dict[int, str] = {}
     while True:
         try:
-            now = datetime.now()
-            minute_key = now.strftime("%Y-%m-%d %H:%M")
-            if minute_key != last_checked_minute:
-                last_checked_minute = minute_key
-                current_time = now.strftime("%H:%M")
-                # День недели: 1 (ПН) - 7 (ВС)
-                current_day = now.weekday() + 1
+            utc_now = datetime.now(timezone.utc)
+            notifications = get_all_notifications()
+            active_ids = {n["id"] for n in notifications}
+            for stale_id in list(last_sent_by_notif.keys()):
+                if stale_id not in active_ids:
+                    del last_sent_by_notif[stale_id]
 
-                notifications = get_all_notifications()
-                for notif in notifications:
-                    if notif["time"] == current_time and _is_notification_day(notif["days"], current_day):
-                        try:
-                            safe_text = html.escape(notif["message_text"])
-                            await bot.send_message(
-                                chat_id=notif["user_id"],
-                                text=f"🔔 <b>Напоминание от StudyAI:</b>\n\n{safe_text}",
-                                parse_mode=ParseMode.HTML
-                            )
-                            logging.info(f"Уведомление #{notif['id']} успешно отправлено пользователю {notif['user_id']}")
-                        except Exception as e:
-                            logging.error(f"Не удалось отправить уведомление {notif['id']}: {e}")
+            for notif in notifications:
+                tz_offset = notif.get("timezone_offset", 3)
+                user_now = utc_now + timedelta(hours=tz_offset)
+                minute_key = user_now.strftime("%Y-%m-%d %H:%M")
+                if last_sent_by_notif.get(notif["id"]) == minute_key:
+                    continue
+
+                current_time = user_now.strftime("%H:%M")
+                # День недели: 1 (ПН) - 7 (ВС)
+                current_day = user_now.weekday() + 1
+
+                if notif["time"] == current_time and _is_notification_day(notif["days"], current_day):
+                    last_sent_by_notif[notif["id"]] = minute_key
+                    try:
+                        safe_text = html.escape(notif["message_text"])
+                        await bot.send_message(
+                            chat_id=notif["user_id"],
+                            text=f"🔔 <b>Напоминание от StudyAI:</b>\n\n{safe_text}",
+                            parse_mode=ParseMode.HTML
+                        )
+                        logging.info(f"Уведомление #{notif['id']} успешно отправлено пользователю {notif['user_id']}")
+                    except Exception as e:
+                        logging.error(f"Не удалось отправить уведомление {notif['id']}: {e}")
 
         except Exception as e:
             logging.error(f"Ошибка в планировщике уведомлений: {e}")
 
         # Спим до начала следующей минуты
-        now = datetime.now()
-        sleep_seconds = max(1, 60 - now.second)
+        now_sec = datetime.now(timezone.utc).second
+        sleep_seconds = max(1, 60 - now_sec)
         await asyncio.sleep(sleep_seconds)
 
 async def main():
